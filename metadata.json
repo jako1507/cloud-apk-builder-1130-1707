@@ -1,0 +1,6 @@
+{
+  "name": "Cloud APK Builder",
+  "description": "Android loyiha ZIP fayllarini GitHub Actions orqali bulutda APK qilib yig'uvchi ilova.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

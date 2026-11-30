@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Cloud APK Builder</string>
+    <string name="nav_build">APK Yig\'ish</string>
+    <string name="nav_repos">Repozitoriylar</string>
+    <string name="nav_settings">Sozlamalar</string>
+</resources>

@@ -1,0 +1,115 @@
+name: Cloud APK Builder - Kotlin
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-apk-builder-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare Project Workspace
+        shell: bash
+        env:
+          TARGET_SUBDIR: ""
+          ANDROID_APP_MODULE: "app"
+        run: |
+          set -euo pipefail
+          mkdir -p work_root
+          shopt -s dotglob nullglob
+          for item in *; do
+            if [ "$item" != "work_root" ] && [ "$item" != ".github" ] && [ "$item" != ".git" ] && [ "$item" != "firebase-config.json" ]; then
+              mv "$item" work_root/
+            fi
+          done
+          rm -rf work_root/__MACOSX
+          mkdir -p src_project
+          shopt -s dotglob nullglob
+          if [ -n "$TARGET_SUBDIR" ] && [ -d "work_root/$TARGET_SUBDIR" ]; then
+            mv "work_root/$TARGET_SUBDIR"/* src_project/
+          else
+            mv work_root/* src_project/
+          fi
+          rm -rf work_root
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Build Native Android (:app:assembleDebug)
+        working-directory: src_project
+        shell: bash
+        env:
+          GRADLE_TASK: ":app:assembleDebug"
+          CUSTOM_GRADLE_ARGS: ""
+        run: |
+          set -euo pipefail
+          EXTRA_ARR=()
+          if [ -n "${CUSTOM_GRADLE_ARGS:-}" ]; then
+            read -r -a EXTRA_ARR <<< "$CUSTOM_GRADLE_ARGS"
+          fi
+          SIGN_ARR=()
+          if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew "$GRADLE_TASK" --no-daemon --stacktrace "${EXTRA_ARR[@]}" "${SIGN_ARR[@]}"
+          else
+            gradle "$GRADLE_TASK" --no-daemon --stacktrace "${EXTRA_ARR[@]}" "${SIGN_ARR[@]}"
+          fi
+
+      - name: Locate & Verify Output (apk)
+        id: find_output
+        shell: bash
+        env:
+          OUTPUT_EXT: "apk"
+          EXPECT_SIGNED: "true"
+        run: |
+          set -euo pipefail
+          mapfile -t CANDIDATES < <(find src_project -type f -iname "*.$OUTPUT_EXT" ! -iname "*unaligned*" | sort)
+          if [ ${#CANDIDATES[@]} -eq 0 ]; then
+            echo "ERROR: No .$OUTPUT_EXT build output found!" >&2
+            exit 1
+          fi
+          OUT_PATH="${CANDIDATES[0]}"
+          unzip -t -q "$OUT_PATH"
+          if [ "$EXPECT_SIGNED" = "true" ]; then
+            APKSIGNER_BIN=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)
+            if [ -n "$APKSIGNER_BIN" ]; then
+              "$APKSIGNER_BIN" verify --print-certs "$OUT_PATH"
+            fi
+          fi
+          sha256sum "$OUT_PATH"
+          echo "Verified output: $OUT_PATH"
+          echo "output_path=$OUT_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tayyor-apk
+          path: ${{ steps.find_output.outputs.output_path }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Clean Temporary Signing & Build Secrets
+        if: always()
+        shell: bash
+        run: |
+          rm -f /tmp/release_upload.keystore src_project/android/key.properties firebase-config.json
